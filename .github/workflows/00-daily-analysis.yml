@@ -79,7 +79,8 @@ jobs:
                   const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
                     ...context.repo, run_id: item.id, per_page: 100,
                   });
-                  if (artifacts.some(a => !a.expired && a.name === 'analysis-reports-' + item.run_number)) return false;
+                  const has = name => artifacts.some(a => !a.expired && a.name === name);
+                  if (has('analysis-reports-' + item.run_number) && has('paper-stock-report-' + day + '-' + item.run_number)) return false;
                 }
                 return true;
               }
@@ -699,6 +700,27 @@ jobs:
             logs/
           retention-days: 30
       
+      - name: 核验午盘股票报告并生成回执
+        id: paper_receipt
+        if: success() && (github.event_name == 'schedule' || github.event_name == 'create')
+        shell: bash
+        run: |
+          day=$(TZ=Asia/Shanghai date +%F)
+          report="reports/report_${day//-/}.md"
+          if python scripts/paper_lunch_report.py "$report" "$day"; then
+            sha256sum "$report" > "$RUNNER_TEMP/paper-stock-report.sha256"
+            echo "day=$day" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 保存午盘股票报告回执
+        if: success() && steps.paper_receipt.outputs.day != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: paper-stock-report-${{ steps.paper_receipt.outputs.day }}-${{ github.run_number }}
+          path: ${{ runner.temp }}/paper-stock-report.sha256
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 显示运行结果
         if: always()
         run: |
