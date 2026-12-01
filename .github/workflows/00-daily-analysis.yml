@@ -1,12 +1,19 @@
 name: 每日股票分析
 
-run-name: ${{ github.event_name == 'schedule' && (github.event.schedule == '52 5 * * 1-5' && 'DSA 午盘 13:52' || 'DSA 午盘 13:45') || github.event_name == 'create' && format('DSA Mac {0}', github.event.ref) || '每日股票分析' }}
+run-name: >-
+  ${{ github.event_name == 'schedule' &&
+      (github.event.schedule == '35 5 2-4 12 *' && 'DSA 午盘 13:35' ||
+       github.event.schedule == '42 5 2-4 12 *' && 'DSA 午盘 13:42' ||
+       github.event.schedule == '52 5 * * 1-5' && 'DSA 午盘 13:52' || 'DSA 午盘 13:45') ||
+      github.event_name == 'create' && format('DSA Mac {0}', github.event.ref) || '每日股票分析' }}
 
 on:
   create:
   schedule:
     - cron: '45 5 * * 1-5'
     - cron: '52 5 * * 1-5'
+    - cron: '35 5 2-4 12 *'
+    - cron: '42 5 2-4 12 *'
   # 手动触发
   workflow_dispatch:
     inputs:
@@ -27,7 +34,10 @@ on:
 
 # 并发控制：同一时间只运行一个分析任务
 concurrency:
-  group: ${{ github.event_name == 'create' && !startsWith(github.event.ref, 'dsa-paper-b/') && github.run_id || 'stock-analysis' }}
+  group: >-
+    ${{ github.event_name == 'create' && !startsWith(github.event.ref, 'dsa-paper-b/') && github.run_id ||
+        (startsWith(github.event.ref, 'dsa-paper-b/') || github.event.schedule == '35 5 2-4 12 *' ||
+         github.event.schedule == '42 5 2-4 12 *') && 'stock-analysis-early-december' || 'stock-analysis' }}
   cancel-in-progress: false
 
 jobs:
@@ -46,18 +56,22 @@ jobs:
         with:
           script: |
             if (Number(process.env.GITHUB_RUN_ATTEMPT) !== 1) return false;
-            if (context.eventName === 'schedule' && !['45 5 * * 1-5', '52 5 * * 1-5'].includes(context.payload.schedule)) return false;
             const {data: run} = await github.rest.actions.getWorkflowRun({
               ...context.repo, run_id: context.runId,
             });
             const day = new Date(Date.parse(run.created_at) + 8 * 3600000).toISOString().slice(0, 10);
-            const open = Date.parse(day + 'T13:45:00+08:00');
+            const early = day >= '2026-12-02' && day <= '2026-12-04';
+            const crons = early ? ['35 5 2-4 12 *', '42 5 2-4 12 *'] : ['45 5 * * 1-5', '52 5 * * 1-5'];
+            const titles = early ? ['DSA 午盘 13:35', 'DSA 午盘 13:42'] : ['DSA 午盘 13:45', 'DSA 午盘 13:52'];
+            if (context.eventName === 'schedule' && !crons.includes(context.payload.schedule)) return false;
+            const open = Date.parse(day + (early ? 'T13:35:00+08:00' : 'T13:45:00+08:00'));
             const close = Date.parse(day + 'T14:25:00+08:00');
             if (Date.parse(run.created_at) < open || Date.now() >= close) return false;
             if (context.eventName === 'create') {
               if (day < '2026-12-01' || day > '2026-12-04' || !new RegExp('^dsa-paper-b/' + day + '-[a-f0-9]{32}$').test(context.payload.ref)) return false;
               const issued = Date.parse(run.created_at);
-              if (issued < Date.parse(day + 'T13:52:00+08:00') || issued >= Date.parse(day + 'T13:57:00+08:00')) return false;
+              const backup = Date.parse(day + (early ? 'T13:42:00+08:00' : 'T13:52:00+08:00'));
+              if (issued < backup || issued >= backup + 5 * 60000) return false;
               const {data: main} = await github.rest.repos.getBranch({...context.repo, branch: 'main'});
               if (run.actor.id !== context.payload.repository.owner.id || main.commit.sha !== run.head_sha || run.head_branch !== context.payload.ref) return false;
             }
@@ -69,7 +83,7 @@ jobs:
               });
               if (runs.some(item => item.id === context.runId)) {
                 const earlier = runs.filter(item => item.run_attempt === 1 && (
-                  (item.event === 'schedule' && item.head_branch === 'main' && ['DSA 午盘 13:45', 'DSA 午盘 13:52'].includes(item.display_title)) ||
+                  (item.event === 'schedule' && item.head_branch === 'main' && titles.includes(item.display_title)) ||
                   (item.event === 'create' && item.actor.id === context.payload.repository.owner.id && item.head_sha === run.head_sha && new RegExp('^dsa-paper-b/' + day + '-[a-f0-9]{32}$').test(item.head_branch))
                 ) &&
                   Date.parse(item.created_at) >= open && item.run_number < run.run_number);
