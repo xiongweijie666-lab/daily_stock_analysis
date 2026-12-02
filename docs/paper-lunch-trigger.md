@@ -9,3 +9,7 @@ On this fork, check the signed-in Actions page for the fork-wide re-enable notic
 正式归档 `analysis-reports-N` 与同趟的 `paper-stock-report-YYYY-MM-DD-N` 回执齐全才跳过备用分析。回执记录当日股票报告的 SHA-256。仅含日志或大盘综述的归档保持可查，备用时钟可继续分析。
 
 The fallback skips analysis only when the successful run has both its report archive and its dated stock-report receipt. A logs-only archive leaves the fallback eligible.
+
+午盘任务优先使用 Actions 中已配置的 B_DEEPSEEK_API_KEY，否则使用仓库现有模型。首次分析后若不足两只且发生模型额度错误，每只最多补试一次。北京时间 14:00 停止补试并保留已有评分。归档中 paper_lunch_coverage_YYYYMMDD.json 记录送评、已评分和缺失代码。
+
+The lunch workflow uses the dedicated DeepSeek secret when configured. Quota failures may be retried once per missing stock until two ratings are available or 14:00 Beijing. The archive records the eligible, rated and missing stock codes.

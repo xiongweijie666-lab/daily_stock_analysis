@@ -12,6 +12,7 @@ A股自选股智能分析系统 - 核心分析流水线
 """
 
 import logging
+import os
 import inspect
 import threading
 import time
@@ -4006,6 +4007,10 @@ class StockAnalysisPipeline:
                 else:
                     self._prefetch_batch_data(stock_codes, dry_run)
 
+            deadline_text = os.getenv("PAPER_LUNCH_RETRY_UNTIL", "")
+            lunch_deadline = int(deadline_text) if deadline_text.isdecimal() else 0
+            quota_failures = {}
+            stock_arguments = {}
             future_to_code = {}
             for idx, code in enumerate(stock_codes):
                 target = (
@@ -4028,6 +4033,8 @@ class StockAnalysisPipeline:
                     **submit_kwargs,
                 )
                 future_to_code[future] = code
+                if lunch_deadline:
+                    stock_arguments[code] = submit_kwargs
 
             pending = set(future_to_code.keys())
             completed_count = 0
@@ -4054,6 +4061,8 @@ class StockAnalysisPipeline:
                                     fallback_code=code,
                                 )
                         elif result and not result.success:
+                            if lunch_deadline and "no credits remaining" in (result.error_message or "").lower():
+                                quota_failures[code] = stock_arguments[code]
                             logger.warning(
                                 f"[{code}] Analysis result marked as failed, excluded from summary: "
                                 f"{result.error_message or 'unknown reason'}"
@@ -4069,6 +4078,29 @@ class StockAnalysisPipeline:
 
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
+
+        # A recovered model can supply missing ratings before the lunch handoff.
+        for code in stock_codes:
+            if code not in quota_failures or len(results) >= 2:
+                continue
+            remaining = lunch_deadline - time.time()
+            if remaining < 5:
+                break
+            retry = _DaemonThreadStockExecutor(min(90, remaining))
+            try:
+                logger.info("[%s] Retrying lunch analysis once after model quota failure", code)
+                future = retry.submit(self.process_single_stock, code, **quota_failures[code])
+                result = future.result(timeout=min(90, remaining))
+                if result and result.success:
+                    results.append(result)
+                    if single_stock_notify and send_notification:
+                        self._send_single_stock_notification(result, report_type=report_type, fallback_code=code)
+                elif not results:
+                    break
+            except TimeoutError:
+                break
+            finally:
+                retry.shutdown(wait=False, cancel_futures=True)
 
         # 统计
         elapsed_time = time.time() - start_time

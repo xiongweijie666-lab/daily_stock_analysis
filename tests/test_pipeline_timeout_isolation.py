@@ -722,3 +722,39 @@ print("stock batch returned", flush=True)
     )
     assert child.returncode == 0, child.stderr
     assert "stock batch returned" in child.stdout
+
+
+@pytest.mark.parametrize(
+    "cutoff,initial,errors,recover,expected",
+    [
+        (300, {"600183"}, {"002714", "002242"}, {"002714"}, ["600183", "002714"]),
+        (300, {"600183", "002242"}, {"002714"}, {"002714"}, ["600183", "002242"]),
+        (-1, {"600183"}, {"002714"}, {"002714"}, ["600183"]),
+        (300, {"600183"}, set(), {"002714"}, ["600183"]),
+        (300, set(), {"002714", "002242"}, set(), []),
+    ],
+)
+def test_lunch_retry_preserves_rated_stocks_and_deadline(monkeypatch, cutoff, initial, errors, recover, expected):
+    from collections import Counter
+    monkeypatch.setenv("PAPER_LUNCH_RETRY_UNTIL", str(int(time.time()) + cutoff))
+    pipeline = StockAnalysisPipeline.__new__(StockAnalysisPipeline)
+    pipeline.config = SimpleNamespace(report_type="simple", single_stock_notify=False, analysis_delay=0)
+    pipeline.max_workers = 1
+    pipeline._prefetch_batch_data = MagicMock()
+    pipeline._save_local_report = MagicMock()
+    calls = Counter()
+
+    def analyze(code, **kwargs):
+        calls[code] += 1
+        ok = code in initial or (calls[code] == 2 and code in recover)
+        return SimpleNamespace(code=code, success=ok,
+                               error_message="You have no credits remaining." if code in errors else "data unavailable")
+
+    pipeline.process_single_stock = analyze
+    codes = ["002714", "002242", "600183"]
+    result = pipeline.run(stock_codes=codes, send_notification=False)
+    assert sorted(x.code for x in result) == sorted(expected)
+    assert all(calls[code] == 1 for code in initial)
+    assert max(calls.values()) <= 2
+    if not initial:
+        assert sum(calls.values()) == len(codes) + 1

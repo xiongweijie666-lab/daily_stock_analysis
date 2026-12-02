@@ -208,6 +208,7 @@ jobs:
           OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL }}
 
           # DeepSeek
+          B_DEEPSEEK_API_KEY: ${{ github.event_name != 'workflow_dispatch' && secrets.B_DEEPSEEK_API_KEY || '' }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           DEEPSEEK_API_KEYS: ${{ secrets.DEEPSEEK_API_KEYS }}
           
@@ -538,6 +539,27 @@ jobs:
           REALTIME_SOURCE_PRIORITY: ${{ vars.REALTIME_SOURCE_PRIORITY }}
           
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == create ]]; then
+            export PAPER_LUNCH_RETRY_UNTIL="$(date -u -d 'today 06:00 UTC' +%s)"
+            if [[ -n "${B_DEEPSEEK_API_KEY//[[:space:]]/}" ]]; then
+              unset LITELLM_CONFIG LITELLM_CONFIG_YAML LITELLM_API_KEY
+              unset OPENAI_API_KEY OPENAI_API_KEYS OPENAI_BASE_URL OPENAI_MODEL AIHUBMIX_KEY
+              export GENERATION_BACKEND=litellm GENERATION_FALLBACK_BACKEND=litellm
+              export AGENT_GENERATION_BACKEND=litellm
+              export LLM_CHANNELS=deepseek LLM_DEEPSEEK_PROTOCOL=deepseek
+              export LLM_DEEPSEEK_API_SURFACE=chat_completions LLM_DEEPSEEK_ENABLED=true
+              export LLM_DEEPSEEK_BASE_URL=https://api.deepseek.com LLM_DEEPSEEK_MODELS=deepseek-v4-flash
+              export LLM_DEEPSEEK_API_KEY="$B_DEEPSEEK_API_KEY" LLM_DEEPSEEK_API_KEYS=
+              export LLM_DEEPSEEK_EXTRA_HEADERS= DEEPSEEK_API_KEY="$B_DEEPSEEK_API_KEY" DEEPSEEK_API_KEYS=
+              export LITELLM_MODEL=deepseek/deepseek-v4-flash LITELLM_FALLBACK_MODELS=
+              export AGENT_LITELLM_MODEL="$LITELLM_MODEL"
+              echo "B workflow model: deepseek/deepseek-v4-flash"
+            else
+              echo "Paper lunch uses the configured DSA model."
+            fi
+          fi
+          unset B_DEEPSEEK_API_KEY
+
           # 解析自选股配置：
           # 1. Repository/Environment secrets 或 Repository variables（STOCK_LIST_CONFIG）
           # 2. 同名 Environment variables 注入的 runner 环境变量（STOCK_LIST）
@@ -702,6 +724,10 @@ jobs:
             python main.py --no-market-review $FORCE_RUN_ARG
           else
             python main.py $FORCE_RUN_ARG
+          fi
+          if [[ -n "${PAPER_LUNCH_RETRY_UNTIL:-}" && "$MODE" != market-only ]]; then
+            day=$(TZ=Asia/Shanghai date +%F)
+            python scripts/paper_lunch_report.py --coverage "reports/report_${day//-/}.md" "$day" "$STOCK_LIST"
           fi
       
       - name: 上传分析报告
