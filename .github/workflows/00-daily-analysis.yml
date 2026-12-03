@@ -66,7 +66,15 @@ jobs:
             if (context.eventName === 'schedule' && !crons.includes(context.payload.schedule)) return false;
             const open = Date.parse(day + (early ? 'T13:35:00+08:00' : 'T13:45:00+08:00'));
             const close = Date.parse(day + 'T14:25:00+08:00');
-            if (Date.parse(run.created_at) < open || Date.now() >= close) return false;
+            // Actions may create the scheduled record before the advertised slot.
+            const earliest = open - 15 * 60000;
+            if (Date.parse(run.created_at) < earliest || Date.now() >= close) return false;
+            if (context.eventName === 'schedule') {
+              const slot = titles[crons.indexOf(context.payload.schedule)].slice(-5);
+              const wait = Date.parse(day + 'T' + slot + ':00+08:00') - Date.now();
+              if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+              if (Date.now() >= close) return false;
+            }
             if (context.eventName === 'create') {
               if (day < '2026-12-01' || day > '2026-12-04' || !new RegExp('^dsa-paper-b/' + day + '-[a-f0-9]{32}$').test(context.payload.ref)) return false;
               const issued = Date.parse(run.created_at);
@@ -86,7 +94,7 @@ jobs:
                   (item.event === 'schedule' && item.head_branch === 'main' && titles.includes(item.display_title)) ||
                   (item.event === 'create' && item.actor.id === context.payload.repository.owner.id && item.head_sha === run.head_sha && new RegExp('^dsa-paper-b/' + day + '-[a-f0-9]{32}$').test(item.head_branch))
                 ) &&
-                  Date.parse(item.created_at) >= open && item.run_number < run.run_number);
+                  Date.parse(item.created_at) >= (item.event === 'schedule' ? earliest : open) && item.run_number < run.run_number);
                 for (const item of earlier) {
                   if (item.status !== 'completed') return false;
                   if (item.conclusion !== 'success') continue;
